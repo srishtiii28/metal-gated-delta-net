@@ -1,0 +1,12 @@
+chip: Apple M1 | os: macOS 15.5 | python: 3.12.5 | torch: 2.11.0 | mps: True | commit: 6a602ad | transformers: 5.27.1 | kernels: 0.19.3
+
+Qwen/Qwen3.5-0.8B, fp16, prompt 512, 128 new tokens, median of 5 interleaved runs, 10s cooldown
+             TTFT ms  decode ms/tok   tok/s   range ms/tok
+baseline        1546           45.6    21.9   45.5-46.4
+kernel          1559           35.8    27.9   35.7-36.1
+decode speedup: 1.27x
+swapouts during timed runs: 0
+MPS driver memory at end: 3.31 GiB
+
+L2 teacher-forced KL over 128 steps: mean 1.22e-05, max 5.84e-05
+L3 greedy tokens matching: 100.0%, first divergence: none
