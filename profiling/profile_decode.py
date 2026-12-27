@@ -44,7 +44,7 @@ def run(model, ids, new_tokens: int):
     """Prefill, then greedy 1-token decode with the cache. Returns (ttft_s, decode_s_per_token)."""
     torch.mps.synchronize()
     t0 = time.perf_counter()
-    out = model(input_ids=ids, use_cache=True)
+    out = model(input_ids=ids, use_cache=True, logits_to_keep=1)  # as generate() does: only the last position
     token = out.logits[:, -1:].argmax(-1)
     torch.mps.synchronize()
     t1 = time.perf_counter()
@@ -76,7 +76,7 @@ def main():
 
     n_prof = 8
     with torch.inference_mode():
-        out = model(input_ids=prompt_ids(vocab, args.prompt_len), use_cache=True)
+        out = model(input_ids=prompt_ids(vocab, args.prompt_len), use_cache=True, logits_to_keep=1)
     cache, token = out.cache, out.logits[:, -1:].argmax(-1)
     with profile(activities=[ProfilerActivity.CPU]) as prof:
         decode_steps(model, cache, token, n_prof)

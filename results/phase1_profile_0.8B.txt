@@ -1,25 +1,25 @@
-chip: Apple M1 | os: macOS 15.5 | python: 3.12.5 | torch: 2.11.0 | mps: True | commit: 1bd70df | transformers: 5.27.1 | kernels: 0.19.3
+chip: Apple M1 | os: macOS 15.5 | python: 3.12.5 | torch: 2.11.0 | mps: True | commit: 3c5442d | transformers: 5.27.1 | kernels: 0.19.3
 
 Qwen/Qwen3.5-0.8B, fp16, prompt 512, 64 new tokens, 5 runs
-  TTFT   median 1454 ms  (range 1444-1474)
-  decode median 46.3 ms/token = 21.6 tok/s  (range 45.9-48.0)
+  TTFT   median 1300 ms  (range 1284-1321)
+  decode median 45.8 ms/token = 21.8 tok/s  (range 45.8-46.5)
 
   aten calls per decode token (nested calls included): 6381
 ----------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  
                                                 Name    Self CPU %      Self CPU   CPU total %     CPU total  CPU time avg    # of Calls  
 ----------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  
-                                           aten::sum        32.14%     108.487ms        32.14%     108.487ms     188.345us           576  
-                                         aten::copy_        31.91%     107.702ms        31.92%     107.721ms      20.340us          5296  
-                                          aten::mean         6.28%      21.205ms         6.28%      21.205ms      33.552us           632  
-                                        aten::linear         6.14%      20.730ms         6.45%      21.760ms      14.545us          1496  
-                                          aten::silu         5.90%      19.929ms         6.24%      21.050ms      43.854us           480  
-                                           aten::add         2.60%       8.788ms         3.46%      11.693ms       5.354us          2184  
-                                           aten::mul         2.31%       7.804ms         2.32%       7.847ms       2.375us          3304  
-    aten::_scaled_dot_product_attention_math_for_mps         1.84%       6.218ms         1.86%       6.271ms     130.652us            48  
-                              aten::_mps_convolution         1.45%       4.901ms         1.48%       4.999ms      34.713us           144  
-                                      aten::softplus         1.32%       4.440ms         1.32%       4.440ms      30.833us           144  
-                                      aten::_to_copy         1.02%       3.435ms        32.92%     111.103ms      23.945us          4640  
-                                           aten::pow         0.68%       2.304ms         0.75%       2.520ms       3.987us           632  
+                                         aten::copy_        40.84%      78.964ms        40.85%      78.983ms      14.914us          5296  
+                                        aten::linear         9.92%      19.173ms        10.39%      20.083ms      13.424us          1496  
+                                          aten::mean         8.60%      16.621ms         8.60%      16.621ms      26.299us           632  
+                                           aten::sum         7.90%      15.275ms         7.90%      15.275ms      26.519us           576  
+                                          aten::silu         5.52%      10.666ms         6.03%      11.657ms      24.286us           480  
+                                           aten::add         4.05%       7.827ms         5.37%      10.381ms       4.753us          2184  
+                                           aten::mul         3.70%       7.147ms         3.72%       7.187ms       2.175us          3304  
+                              aten::_mps_convolution         2.40%       4.632ms         2.44%       4.723ms      32.801us           144  
+    aten::_scaled_dot_product_attention_math_for_mps         2.31%       4.467ms         2.33%       4.512ms      93.991us            48  
+                                      aten::softplus         2.23%       4.316ms         2.23%       4.316ms      29.975us           144  
+                                      aten::_to_copy         1.45%       2.811ms        42.25%      81.690ms      17.606us          4640  
+                                           aten::pow         1.09%       2.100ms         1.18%       2.276ms       3.601us           632  
 ----------------------------------------------------  ------------  ------------  ------------  ------------  ------------  ------------  
-Self CPU time total: 337.514ms
+Self CPU time total: 193.356ms
 
