@@ -1,0 +1,11 @@
+[general]
+name = "metal-gated-delta-net"
+version = 1
+edition = 6
+license = "Apache-2.0"
+backends = ["metal"]
+
+[general.hub]
+repo-id = "srishtiii28/metal-gated-delta-net"
+
+[torch-noarch]
