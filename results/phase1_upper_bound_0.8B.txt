@@ -1,0 +1,11 @@
+chip: Apple M1 | os: macOS 15.5 | python: 3.12.5 | torch: 2.11.0 | mps: True | commit: 1bd70df | transformers: 5.27.1 | kernels: 0.19.3
+
+[Qwen/Qwen3.5-0.8B] prompt 512, 64 new tokens, median of 5 interleaved runs
+config                                       TTFT ms   saves  decode ms/tok   tok/s   saves
+baseline (torch fallbacks)                      1459      0%           46.1    21.7      0%
+stub recurrent rule                             1450      1%           35.5    28.2     23%
+stub conv                                       1445      1%           46.6    21.4     -1%
+stub gated norm                                 1416      3%           45.8    21.8      1%
+stub rec+conv+norm (decode ceiling)             1414      3%           33.0    30.3     28%
+stub chunk rule                                  664     54%           46.1    21.7     -0%
+stub chunk+conv+norm (prefill ceiling)           607     58%           44.9    22.3      3%
