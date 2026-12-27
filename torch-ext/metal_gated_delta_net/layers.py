@@ -6,6 +6,7 @@ and maps them to a layer class of a kernel repository; the class is stateless an
 
 import torch.nn as nn
 
+from .chunk import chunk_gated_delta_rule as _chunk
 from .recurrent import fused_recurrent_gated_delta_rule
 
 
@@ -31,4 +32,27 @@ class recurrent_gated_delta_rule(nn.Module):
         )
 
 
-__all__ = ["recurrent_gated_delta_rule"]
+class chunk_gated_delta_rule(nn.Module):
+    can_torch_compile = True
+
+    def forward(
+        self, query, key, value, g, beta, chunk_size=64, initial_state=None, output_final_state=False,
+        use_qk_l2norm_in_kernel=False, **kwargs,
+    ):
+        # `chunk_size` only changes how the sequence is split, not the result; the kernel always uses 64.
+        cu_seqlens = kwargs.pop("cu_seq_lens_q", kwargs.pop("cu_seqlens", None))
+        return _chunk(
+            query,
+            key,
+            value,
+            g=g,
+            beta=beta,
+            scale=kwargs.get("scale"),
+            initial_state=initial_state,
+            output_final_state=output_final_state,
+            use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
+            cu_seqlens=cu_seqlens,
+        )
+
+
+__all__ = ["chunk_gated_delta_rule", "recurrent_gated_delta_rule"]
