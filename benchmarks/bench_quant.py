@@ -6,6 +6,10 @@ fp16 model without the kernel:
   * KL(fp16 || config) of the next-token distribution, teacher-forced along the fp16 greedy continuation
   * the fraction of free-running greedy tokens that match fp16
 
+transformers main picks `kernels-community/metal-flash-sdpa` for attention in quantized models but keeps sdpa for
+fp16, so comparisons across configs mix in a different attention kernel. Pass `--attn` to use one for all of them.
+The attention used is printed per row either way.
+
 Needs macOS 26 or later (compiled Metal kernels in `kernels`).
 Usage: make build && LOCAL_KERNELS=srishtiii28/metal-gated-delta-net=$PWD python benchmarks/bench_quant.py
 """
@@ -34,10 +38,10 @@ CONFIGS = {
 }
 
 
-def load(model_id, bits, lm_head):
+def load(model_id, bits, lm_head, attn=None):
     from transformers import AutoModelForCausalLM, MetalConfig
 
-    kwargs = {}
+    kwargs = {"attn_implementation": attn} if attn else {}
     if bits is not None:
         # An explicit list replaces transformers' default skips, which keep lm_head in fp16.
         kwargs["quantization_config"] = MetalConfig(bits=bits, group_size=64,
@@ -53,6 +57,7 @@ def main():
     p.add_argument("--new-tokens", type=int, default=128)
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--cooldown", type=float, default=10.0)
+    p.add_argument("--attn", help="attention implementation for every config, e.g. kernels-community/metal-flash-sdpa")
     args = p.parse_args()
     print(" | ".join(f"{k}: {v}" for k, v in env_report().items()))
 
@@ -67,8 +72,9 @@ def main():
     rows = []
     for name in ["fp16"] + [c for c in args.configs if c != "fp16"]:
         bits, lm_head = CONFIGS[name]
-        model = load(args.model, bits, lm_head)
+        model = load(args.model, bits, lm_head, args.attn)
         footprint = model.get_memory_footprint() / 2**30
+        attn = model.config.get_text_config()._attn_implementation
         ids = prompt_ids(model.config.get_text_config().vocab_size, args.prompt_len)
         run(model, prompt_ids(model.config.get_text_config().vocab_size, 32), 4)  # warmup
 
@@ -97,7 +103,7 @@ def main():
         swapped = swapouts() - swap0
         for which in times:
             ttft, step, _, _ = summary(times[which])
-            rows.append((name, which, footprint, ttft, step, kl.mean().item(), kl.max().item(), match, swapped))
+            rows.append((name, which, attn, footprint, ttft, step, kl.mean().item(), kl.max().item(), match, swapped))
         print(f"done: {name}", flush=True)
 
         del model
@@ -106,10 +112,10 @@ def main():
 
     print(f"\n{args.model}, prompt {args.prompt_len}, {args.new_tokens} new tokens, median of {args.runs} "
           f"interleaved runs, {args.cooldown:.0f}s cooldown. KL and greedy match are vs fp16 torch, with the kernel on.")
-    print(f"{'config':16s} {'GDN':7s} {'GiB':>5s} {'TTFT ms':>8s} {'ms/tok':>7s} {'tok/s':>6s} "
+    print(f"{'config':16s} {'GDN':7s} {'attention':36s} {'GiB':>5s} {'TTFT ms':>8s} {'ms/tok':>7s} {'tok/s':>6s} "
           f"{'KL mean':>8s} {'KL max':>8s} {'greedy':>7s} {'swapouts':>8s}")
-    for name, which, gib, ttft, step, klm, klx, match, swapped in rows:
-        print(f"{name:16s} {which:7s} {gib:5.2f} {ttft * 1e3:8.0f} {step * 1e3:7.1f} {1 / step:6.1f} "
+    for name, which, attn, gib, ttft, step, klm, klx, match, swapped in rows:
+        print(f"{name:16s} {which:7s} {attn:36s} {gib:5.2f} {ttft * 1e3:8.0f} {step * 1e3:7.1f} {1 / step:6.1f} "
               f"{klm:8.2e} {klx:8.2e} {match * 100:6.1f}% {swapped:8d}")
 
 
