@@ -13,7 +13,7 @@ is 2.2-2.5x faster on an M1 than this path's ~30 torch ops, from 128 to 8192 tok
 import torch
 import torch.nn.functional as F
 
-from .recurrent import fused_recurrent_gated_delta_rule, supported, unit_stride_last_dim
+from .recurrent import check_shapes, fused_recurrent_gated_delta_rule, supported, unit_stride_last_dim
 from .solve import unit_lower_solve
 
 CHUNK = 64
@@ -80,8 +80,11 @@ def chunk_gated_delta_rule(
     with N = B, or the number of sequences when they are packed (B == 1) and delimited by `cu_seqlens`.
     Returns the output [B, T, Hv, Dv] in q's dtype and, if requested, the final fp32 state.
     """
+    check_shapes(q, k, v, g, beta, initial_state, cu_seqlens)
     if q.device.type == "mps":
         q, k, v = unit_stride_last_dim(q, k, v)
+        if initial_state is not None:
+            initial_state = initial_state.contiguous()
     if supported(q, k, v, initial_state):
         return fused_recurrent_gated_delta_rule(q, k, v, g, beta, scale, initial_state, output_final_state,
                                                 use_qk_l2norm_in_kernel, cu_seqlens)
@@ -90,8 +93,6 @@ def chunk_gated_delta_rule(
     if cu_seqlens is None:
         out, state = _chunk_one_batch(q, k, v, g, beta, scale, initial_state, use_qk_l2norm_in_kernel)
     else:
-        if q.shape[0] != 1:
-            raise ValueError(f"packed sequences need batch size 1, got {q.shape[0]}")
         bounds = cu_seqlens.tolist()
         outs, states = [], []
         for n, (s, e) in enumerate(zip(bounds[:-1], bounds[1:])):

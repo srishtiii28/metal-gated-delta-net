@@ -198,6 +198,20 @@ def supported(q, k, v, initial_state) -> bool:
     )
 
 
+def check_shapes(q, k, v, g, beta, initial_state, cu_seqlens):
+    """Raise on inputs the kernel would otherwise read out of bounds."""
+    B, T, HK, DK = k.shape
+    HV, DV = v.shape[-2:]
+    if q.shape != k.shape or v.shape[:2] != (B, T) or g.shape != (B, T, HV) or beta.shape != (B, T, HV):
+        raise ValueError(f"inconsistent shapes: q {tuple(q.shape)}, k {tuple(k.shape)}, v {tuple(v.shape)}, "
+                         f"g {tuple(g.shape)}, beta {tuple(beta.shape)}")
+    if cu_seqlens is not None and B != 1:
+        raise ValueError(f"packed sequences need batch size 1, got {B}")
+    N = B if cu_seqlens is None else cu_seqlens.shape[0] - 1
+    if initial_state is not None and initial_state.shape != (N, HV, DK, DV):
+        raise ValueError(f"initial_state must be {(N, HV, DK, DV)}, got {tuple(initial_state.shape)}")
+
+
 @torch.library.custom_op(add_op_namespace_prefix("gated_delta_rule_recurrent"), mutates_args=())
 def _recurrent_op(
     q: torch.Tensor,
@@ -278,11 +292,12 @@ def fused_recurrent_gated_delta_rule(
     """
     if scale is None:
         scale = k.shape[-1] ** -0.5
-    if cu_seqlens is not None and q.shape[0] != 1:
-        raise ValueError(f"packed sequences need batch size 1, got {q.shape[0]}")
+    check_shapes(q, k, v, g, beta, initial_state, cu_seqlens)
 
     if q.device.type == "mps":
         q, k, v = unit_stride_last_dim(q, k, v)
+        if initial_state is not None:
+            initial_state = initial_state.contiguous()
     if supported(q, k, v, initial_state):
         out, state = _recurrent_op(q, k, v, g, beta, initial_state, cu_seqlens, float(scale),
                                    bool(use_qk_l2norm_in_kernel))

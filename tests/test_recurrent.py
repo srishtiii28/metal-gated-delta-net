@@ -1,5 +1,7 @@
 """The kernel against transformers' `torch_recurrent_gated_delta_rule`, the function it replaces."""
 
+import importlib
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -122,4 +124,35 @@ def test_layer_matches_fla_signature(gdn, reference):
     o_ref, s_ref = reference(q, k, v, g=g, beta=beta, initial_state=state, output_final_state=True,
                              use_qk_l2norm_in_kernel=True)
     torch.testing.assert_close(o, o_ref, **TOL[torch.float16])
+    torch.testing.assert_close(s, s_ref, **STATE_TOL)
+
+
+def test_wrong_state_shape_raises(gdn):
+    """A state for the wrong number of sequences must raise, not read past the end of the buffer."""
+    q, k, v, g, beta, state = make_inputs(1, 3, 16, 16, 128, torch.float16)
+    for bad in (state[:0], torch.zeros(2, 16, 128, 128, device="mps")):
+        with pytest.raises(ValueError, match="initial_state"):
+            gdn.fused_recurrent_gated_delta_rule(q, k, v, g, beta, initial_state=bad, output_final_state=True)
+
+
+def test_non_contiguous_state_uses_kernel(gdn, reference, monkeypatch):
+    q, k, v, g, beta, state = make_inputs(2, 1, 16, 16, 128, torch.float16)
+    transposed = state.transpose(-1, -2).contiguous().transpose(-1, -2)
+    assert not transposed.is_contiguous()
+
+    def fallback_called(*args):
+        raise AssertionError("fell back to the torch reference")
+
+    monkeypatch.setattr(importlib.import_module(gdn.__name__ + ".recurrent"), "reference", fallback_called)
+    (o, s), (o_ref, s_ref) = run_both(gdn, reference, q, k, v, g, beta, transposed)
+    torch.testing.assert_close(o, o_ref, **TOL[torch.float16])
+    torch.testing.assert_close(s, s_ref, **STATE_TOL)
+
+
+def test_value_dim_differs_from_key_dim(gdn, reference):
+    q, k, _, g, beta, _ = make_inputs(2, 7, 4, 8, 128, torch.float32)
+    v = torch.randn(2, 7, 8, 64, device="mps")
+    state = 0.1 * torch.randn(2, 8, 128, 64, device="mps")
+    (o, s), (o_ref, s_ref) = run_both(gdn, reference, q, k, v, g, beta, state)
+    torch.testing.assert_close(o, o_ref, **TOL[torch.float32])
     torch.testing.assert_close(s, s_ref, **STATE_TOL)

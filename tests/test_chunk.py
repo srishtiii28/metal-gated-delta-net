@@ -142,3 +142,14 @@ def test_layer_matches_fla_signature(gdn, chunk_reference):
     o_ref, s_ref = chunk_reference(q, k, v, g=g, beta=beta, output_final_state=True, use_qk_l2norm_in_kernel=True)
     torch.testing.assert_close(o, o_ref, **TOL[torch.float16])
     torch.testing.assert_close(s, s_ref, **STATE_TOL)
+
+
+@pytest.mark.parametrize("with_state", [True, False])
+def test_zero_tokens(gdn, with_state):
+    """transformers main splits a prompt to keep intermediate states, which can leave the chunked call empty:
+    the state must pass through unchanged."""
+    q, k, v, g, beta, state = make_inputs(1, 5, 16, 16, 128, torch.float16, with_state)
+    o, s = gdn.chunk_gated_delta_rule(q[:, :0], k[:, :0], v[:, :0], g[:, :0], beta[:, :0], initial_state=state,
+                                      output_final_state=True, use_qk_l2norm_in_kernel=True)
+    assert o.shape == (1, 0, 16, 128)
+    torch.testing.assert_close(s, state if with_state else torch.zeros_like(s), atol=0, rtol=0)
