@@ -30,7 +30,7 @@ def test_decode_step(gdn, reference, dtype, HK, HV):
 
 @pytest.mark.parametrize("B", [1, 4])
 @pytest.mark.parametrize("T", [8, 64])
-@pytest.mark.parametrize("D", [64, 128])
+@pytest.mark.parametrize("D", [64, 128, 256])
 @pytest.mark.parametrize("with_state", [True, False])
 @pytest.mark.parametrize("l2norm", [True, False])
 def test_sequences(gdn, reference, B, T, D, with_state, l2norm):

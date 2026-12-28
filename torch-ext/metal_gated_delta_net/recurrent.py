@@ -13,8 +13,13 @@ c = q^T S0 it is equivalent to
 so every step reads and writes S once, from registers. The l2 norms are scalars, so they are folded into
 a, c and q . k after the reduction instead of normalising q and k first.
 
-Threadgroup = (sequence, value head, 32 columns of Dv); its 8 SIMD groups each hold Dk / 8 rows of those
-columns in registers, one column per lane. Partial sums over rows are combined in threadgroup memory.
+One SIMD group (32 lanes) owns a [Dk, 8] slice of one head's state: lane = (row group 0..7, column group 0..3),
+and each lane keeps Dk / 8 rows x 2 columns in registers. For Dk = 256 it is 1 column per lane, a [Dk, 4] slice,
+to stay within registers.
+The sums over rows then cross only the 8 lanes of a column group, three xor shuffles, with no threadgroup memory
+or barriers. Batch 4 costs 4x batch 1, so the kernel is bound by instruction throughput, and this layout does
+more multiply-adds per shuffle: on an M1 it is 2.1-2.4x faster than one column per lane with sums through
+threadgroup memory.
 """
 
 import torch
@@ -22,14 +27,26 @@ import torch
 from ._ops import add_op_namespace_prefix
 
 _SUPPORTED_DK = (64, 128, 256)
-_COLS = 32  # Dv columns per threadgroup: one per SIMD lane
-_SIMDGROUPS = 8
+_COL_GROUPS = 4  # a SIMD group covers _COL_GROUPS * _cols_per_lane(Dk) columns
+
+
+def _cols_per_lane(dk: int) -> int:
+    return 1 if dk == 256 else 2
+
 
 _MSL = r"""
 #include <metal_stdlib>
 using namespace metal;
 
-template <typename T, int DK>
+// Sum over the 8 lanes that share lane % 4.
+inline float row_sum(float x) {
+    x += simd_shuffle_xor(x, 4);
+    x += simd_shuffle_xor(x, 8);
+    x += simd_shuffle_xor(x, 16);
+    return x;
+}
+
+template <typename T, int DK, int CPL>
 kernel void gdn_recurrent(
     device const T*     q         [[buffer(0)]],
     device const T*     k         [[buffer(1)]],
@@ -46,20 +63,20 @@ kernel void gdn_recurrent(
     constant long*      strides   [[buffer(10)]],
     constant float&     scale     [[buffer(11)]],
     uint tg   [[threadgroup_position_in_grid]],
-    uint sg   [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]])
 {
-    constexpr int R = DK / 8;  // rows per SIMD group
+    constexpr int R = DK / 8;      // rows per lane
+    constexpr int COLS = 4 * CPL;  // columns per SIMD group
     const int T_total = (int)dims[0], HK = (int)dims[1], HV = (int)dims[2], DV = (int)dims[3];
     const bool has_state = dims[4], varlen = dims[5], use_l2norm = dims[6];
 
-    const int tiles = DV / 32;
+    const int tiles = DV / COLS;
     const int tile = tg % tiles;
     const int hv = (tg / tiles) % HV;
     const int n = tg / (tiles * HV);
     const int hk = hv / (HV / HK);
-    const int j = tile * 32 + lane;   // the Dv column this thread owns
-    const int row0 = sg * R;          // first Dk row this thread owns
+    const int row0 = (lane / 4) * R;
+    const int col0 = tile * COLS + (lane % 4) * CPL;  // this lane's columns: col0 .. col0 + CPL - 1
 
     const long batch = varlen ? 0 : n;
     const long start = varlen ? cu[n] : 0;
@@ -71,70 +88,71 @@ kernel void gdn_recurrent(
     const long gb = strides[9], gt = strides[10], gh = strides[11];
     const long bb = strides[12], bt = strides[13], bh = strides[14];
 
-    const long state_base = ((long)(n * HV + hv) * DK + row0) * DV + j;
-    float S[R];
+    const long state_base = ((long)(n * HV + hv) * DK + row0) * DV + col0;
+    float S[R][CPL];
     for (int r = 0; r < R; ++r)
-        S[r] = has_state ? state_in[state_base + (long)r * DV] : 0.0f;
-
-    threadgroup float part_a[8][32], part_c[8][32], part_n[8][3];
+        for (int c = 0; c < CPL; ++c)
+            S[r][c] = has_state ? state_in[state_base + (long)r * DV + c] : 0.0f;
 
     for (long t = start; t < end; ++t) {
         device const T* qp = q + batch * qb + t * qt + hk * qh + row0;
         device const T* kp = k + batch * kb + t * kt + hk * kh + row0;
         float qr[R], kr[R];
-        float a = 0.0f, c = 0.0f, qq = 0.0f, kk = 0.0f, qk = 0.0f;
+        float qq = 0.0f, kk = 0.0f, qk = 0.0f;
         for (int r = 0; r < R; ++r) {
             qr[r] = float(qp[r]);
             kr[r] = float(kp[r]);
-            a += kr[r] * S[r];
-            c += qr[r] * S[r];
             qq += qr[r] * qr[r];
             kk += kr[r] * kr[r];
             qk += qr[r] * kr[r];
         }
-        part_a[sg][lane] = a;
-        part_c[sg][lane] = c;
-        if (lane == 0) { part_n[sg][0] = qq; part_n[sg][1] = kk; part_n[sg][2] = qk; }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-
-        a = 0.0f; c = 0.0f; qq = 0.0f; kk = 0.0f; qk = 0.0f;
-        for (int s = 0; s < 8; ++s) {
-            a += part_a[s][lane];
-            c += part_c[s][lane];
-            qq += part_n[s][0];
-            kk += part_n[s][1];
-            qk += part_n[s][2];
+        float a[CPL], c_[CPL];
+        for (int c = 0; c < CPL; ++c) {
+            a[c] = 0.0f;
+            c_[c] = 0.0f;
+            for (int r = 0; r < R; ++r) {
+                a[c] += kr[r] * S[r][c];
+                c_[c] += qr[r] * S[r][c];
+            }
+            a[c] = row_sum(a[c]);
+            c_[c] = row_sum(c_[c]);
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);  // partials are rewritten next step
+        qq = row_sum(qq);
+        kk = row_sum(kk);
+        qk = row_sum(qk);
 
         const float rq = use_l2norm ? rsqrt(qq + 1e-6f) : 1.0f;
         const float rk = use_l2norm ? rsqrt(kk + 1e-6f) : 1.0f;
         const float decay = exp(g[batch * gb + t * gt + hv * gh]);
         const float b = float(beta[batch * bb + t * bt + hv * bh]);
-        const float vj = float(v[batch * vb + t * vt + hv * vh + j]);
+        device const T* vp = v + batch * vb + t * vt + hv * vh + col0;
+        device T* op = out + ((batch * T_total + t) * HV + hv) * DV + col0;
 
-        const float delta = b * (vj - decay * rk * a);
-        const float o = decay * rq * scale * c + (rq * rk * scale * qk) * delta;
-        for (int r = 0; r < R; ++r)
-            S[r] = decay * S[r] + (rk * kr[r]) * delta;
-
-        if (sg == 0)
-            out[((batch * T_total + t) * HV + hv) * DV + j] = T(o);
+        for (int c = 0; c < CPL; ++c) {
+            const float delta = b * (float(vp[c]) - decay * rk * a[c]);
+            const float o = decay * rq * scale * c_[c] + (rq * rk * scale * qk) * delta;
+            if (lane < 4)
+                op[c] = T(o);
+            const float kd = rk * delta;
+            for (int r = 0; r < R; ++r)
+                S[r][c] = decay * S[r][c] + kr[r] * kd;
+        }
     }
 
     for (int r = 0; r < R; ++r)
-        state_out[state_base + (long)r * DV] = S[r];
+        for (int c = 0; c < CPL; ++c)
+            state_out[state_base + (long)r * DV + c] = S[r][c];
 }
 
-#define INSTANTIATE(T, DK)                                                                          \
-    template [[host_name("gdn_recurrent_" #T "_" #DK)]] kernel void gdn_recurrent<T, DK>(           \
+#define INSTANTIATE(T, DK, CPL)                                                                     \
+    template [[host_name("gdn_recurrent_" #T "_" #DK)]] kernel void gdn_recurrent<T, DK, CPL>(      \
         device const T*, device const T*, device const T*, device const float*, device const T*,   \
         device const float*, device const long*, device T*, device float*, constant long*,          \
-        constant long*, constant float&, uint, uint, uint);
+        constant long*, constant float&, uint, uint);
 
-INSTANTIATE(half, 64)   INSTANTIATE(half, 128)   INSTANTIATE(half, 256)
-INSTANTIATE(bfloat, 64) INSTANTIATE(bfloat, 128) INSTANTIATE(bfloat, 256)
-INSTANTIATE(float, 64)  INSTANTIATE(float, 128)  INSTANTIATE(float, 256)
+INSTANTIATE(half, 64, 2)   INSTANTIATE(half, 128, 2)   INSTANTIATE(half, 256, 1)
+INSTANTIATE(bfloat, 64, 2) INSTANTIATE(bfloat, 128, 2) INSTANTIATE(bfloat, 256, 1)
+INSTANTIATE(float, 64, 2)  INSTANTIATE(float, 128, 2)  INSTANTIATE(float, 256, 1)
 """
 
 _MSL_TYPE = {torch.float16: "half", torch.bfloat16: "bfloat", torch.float32: "float"}
@@ -171,7 +189,7 @@ def supported(q, k, v, initial_state) -> bool:
         and v.dtype == q.dtype
         and q.shape[-1] in _SUPPORTED_DK
         and k.shape[-1] == q.shape[-1]
-        and v.shape[-1] % _COLS == 0
+        and v.shape[-1] % (_COL_GROUPS * _cols_per_lane(q.shape[-1])) == 0
         and v.shape[-2] % k.shape[-2] == 0
         and q.stride(-1) == 1
         and k.stride(-1) == 1
@@ -212,9 +230,8 @@ def _recurrent_op(
     strides = [s for x in (q, k, v) for s in x.stride()[:3]] + [s for x in (g, beta) for s in x.stride()]
 
     kernel = getattr(_library(), f"gdn_recurrent_{_MSL_TYPE[q.dtype]}_{DK}")
-    groups = N * HV * (DV // _COLS)
-    kernel(q, k, v, g, beta, state_in, cu, out, state_out, dims, strides, scale,
-           threads=groups * _COLS * _SIMDGROUPS, group_size=_COLS * _SIMDGROUPS)
+    groups = N * HV * (DV // (_COL_GROUPS * _cols_per_lane(DK)))
+    kernel(q, k, v, g, beta, state_in, cu, out, state_out, dims, strides, scale, threads=groups * 32, group_size=32)
     return out, state_out
 
 
