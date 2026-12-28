@@ -157,6 +157,12 @@ def _placeholder(dtype, device):
     return _placeholders[key]
 
 
+def unit_stride_last_dim(*xs):
+    """The kernel reads the head dim with unit stride. Prefill gets q, k and v transposed out of the conv's
+    [B, C, T] output, so copy those; views with a unit-stride head dim are read in place."""
+    return tuple(x if x.stride(-1) == 1 else x.contiguous() for x in xs)
+
+
 def supported(q, k, v, initial_state) -> bool:
     return (
         q.device.type == "mps"
@@ -258,6 +264,8 @@ def fused_recurrent_gated_delta_rule(
     if cu_seqlens is not None and q.shape[0] != 1:
         raise ValueError(f"packed sequences need batch size 1, got {q.shape[0]}")
 
+    if q.device.type == "mps":
+        q, k, v = unit_stride_last_dim(q, k, v)
     if supported(q, k, v, initial_state):
         out, state = _recurrent_op(q, k, v, g, beta, initial_state, cu_seqlens, float(scale),
                                    bool(use_qk_l2norm_in_kernel))
