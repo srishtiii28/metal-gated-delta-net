@@ -38,11 +38,15 @@ def _get(url: str):
 
 def hub_candidates() -> set[str]:
     found = set()
+    # Kernel repos are their own repo type (/api/kernels); older ones are model repos tagged "kernels".
     for term in ("gated-delta", "gated_delta", "deltanet", "gdn", "delta-net"):
-        url = "https://huggingface.co/api/models?" + urllib.parse.urlencode(
-            {"search": term, "filter": "kernels", "limit": 200}
-        )
-        found |= {m["id"] for m in json.loads(_get(url))}
+        for url in (
+            "https://huggingface.co/api/kernels?" + urllib.parse.urlencode({"search": term, "limit": 200}),
+            "https://huggingface.co/api/models?" + urllib.parse.urlencode(
+                {"search": term, "filter": "kernels", "limit": 200}
+            ),
+        ):
+            found |= {m["id"] for m in json.loads(_get(url))}
     return found
 
 
