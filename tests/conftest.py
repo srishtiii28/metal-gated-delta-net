@@ -1,3 +1,5 @@
+import importlib
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -18,6 +20,20 @@ def reference():
     from transformers.models.qwen3_5.modeling_qwen3_5 import torch_recurrent_gated_delta_rule
 
     return torch_recurrent_gated_delta_rule
+
+
+@pytest.fixture(autouse=True)
+def metal_path_only(request, gdn, monkeypatch):
+    """The fallbacks give the same answers as the reference, so a test would pass even if the Metal kernel never
+    ran. Make them raise, except in tests marked `fallback`."""
+    if request.node.get_closest_marker("fallback") or not torch.backends.mps.is_available():
+        return
+
+    def fallback_called(*args, **kwargs):
+        raise AssertionError("fell back to torch instead of running the Metal kernel")
+
+    monkeypatch.setattr(importlib.import_module(gdn.__name__ + ".recurrent"), "reference", fallback_called)
+    monkeypatch.setattr(importlib.import_module(gdn.__name__ + ".chunk"), "_chunk_one_batch", fallback_called)
 
 
 requires_mps = pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an MPS device")

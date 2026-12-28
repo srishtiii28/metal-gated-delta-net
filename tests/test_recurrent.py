@@ -1,7 +1,5 @@
 """The kernel against transformers' `torch_recurrent_gated_delta_rule`, the function it replaces."""
 
-import importlib
-
 import pytest
 import torch
 import torch.nn.functional as F
@@ -107,6 +105,7 @@ def test_torch_compile(gdn):
     torch.testing.assert_close(compiled[1], eager[1], atol=0, rtol=0)
 
 
+@pytest.mark.fallback
 def test_unsupported_inputs_fall_back(gdn, reference):
     """A head size the kernel has no specialisation for still gives the right answer, through the torch path."""
     q, k, v, g, beta, state = make_inputs(1, 3, 2, 2, 96, torch.float32)
@@ -135,15 +134,11 @@ def test_wrong_state_shape_raises(gdn):
             gdn.fused_recurrent_gated_delta_rule(q, k, v, g, beta, initial_state=bad, output_final_state=True)
 
 
-def test_non_contiguous_state_uses_kernel(gdn, reference, monkeypatch):
+def test_non_contiguous_state_uses_kernel(gdn, reference):
+    """A state that isn't contiguous (e.g. a reordered cache) is copied for the kernel, not sent to the torch path."""
     q, k, v, g, beta, state = make_inputs(2, 1, 16, 16, 128, torch.float16)
     transposed = state.transpose(-1, -2).contiguous().transpose(-1, -2)
     assert not transposed.is_contiguous()
-
-    def fallback_called(*args):
-        raise AssertionError("fell back to the torch reference")
-
-    monkeypatch.setattr(importlib.import_module(gdn.__name__ + ".recurrent"), "reference", fallback_called)
     (o, s), (o_ref, s_ref) = run_both(gdn, reference, q, k, v, g, beta, transposed)
     torch.testing.assert_close(o, o_ref, **TOL[torch.float16])
     torch.testing.assert_close(s, s_ref, **STATE_TOL)

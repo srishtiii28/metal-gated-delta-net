@@ -60,6 +60,7 @@ def test_lengths(gdn, chunk_reference, T, B, with_state):
 
 
 @pytest.mark.kernels_ci
+@pytest.mark.fallback
 @pytest.mark.parametrize("T", [65, 300])
 def test_chunked_path(gdn, chunk_reference, T):
     """Head dim 96 has no recurrent kernel, so this runs the chunked path and its Metal solve."""
@@ -69,19 +70,15 @@ def test_chunked_path(gdn, chunk_reference, T):
 
 
 @pytest.mark.kernels_ci
-def test_prefill_layout_uses_recurrent_kernel(gdn, chunk_reference, monkeypatch):
+def test_prefill_layout_uses_recurrent_kernel(gdn, chunk_reference):
     """In prefill transformers hands over q, k and v transposed out of the conv's [B, C, T] output, so the head
-    dim has stride T. That layout must still reach the recurrent kernel, not the slower chunked path."""
+    dim has stride T. That layout must still reach the recurrent kernel, not the slower chunked path (the
+    `metal_path_only` fixture fails the test if it doesn't)."""
     B, T, H, D = 1, 96, 16, 128
     conv_out = torch.randn(B, 3 * H * D, T, device="mps", dtype=torch.float16)
     q, k, v = (x.reshape(B, T, H, D) for x in torch.split(conv_out.transpose(1, 2), H * D, dim=-1))
     assert q.stride(-1) == T
     _, _, _, g, beta, _ = make_inputs(B, T, H, H, D, torch.float16)
-
-    def chunked_path_called(*args):
-        raise AssertionError("fell back to the chunked path")
-
-    monkeypatch.setattr(importlib.import_module(gdn.__name__ + ".chunk"), "_chunk_one_batch", chunked_path_called)
     (o, s), (o_ref, s_ref) = run_both(gdn, chunk_reference, q, k, v, g, beta, None)
     torch.testing.assert_close(o, o_ref, **TOL[torch.float16])
     torch.testing.assert_close(s, s_ref, **STATE_TOL)
