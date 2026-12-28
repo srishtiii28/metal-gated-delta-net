@@ -48,8 +48,9 @@ out, state = gdn.chunk_gated_delta_rule(q, k, v, g, beta, initial_state=None, ou
 
 ## What runs where
 
-- **`fused_recurrent_gated_delta_rule`** (decode) is one Metal kernel per call. Each SIMD group owns an
-  [Dk, 8] slice of one head's state, and each lane keeps 16 rows x 2 columns of it in registers. Each token is then
+- **`fused_recurrent_gated_delta_rule`** (decode) is one Metal kernel per call. Each SIMD group owns a
+  [Dk, 8] slice of one head's state, and each lane keeps Dk/8 rows x 2 columns of it in registers (16 x 2 for
+  Qwen3.5's head dim of 128; 1 column for Dk = 256, to stay within registers). Each token is then
   one read of the state, a closed-form update and one write: with `a = kᵀS`, `c = qᵀS`, `γ = exp(g)`,
   `δ = β(v − γa)`, `o = γc + (q·k)δ`, `S' = γS + kδᵀ`. The sums over rows cross only 8 lanes (three shuffles),
   with no threadgroup memory or barriers. With T > 1 tokens it loops over them inside the kernel, with the state
@@ -58,13 +59,18 @@ out, state = gdn.chunk_gated_delta_rule(q, k, v, g, beta, initial_state=None, ou
   2.2-2.5x faster than the chunked algorithm at every length tried (128 to 8192 tokens, batch 1 and 4): the
   chunked form trades extra arithmetic for parallelism. On a GPU this small, its ~30 separate torch ops cost more
   than that parallelism saves. This may not hold on Max or Ultra chips; I have only measured an M1.
-- Inputs the recurrent kernel doesn't support (head dims other than 64, 128 and 256, for example) fall back to
+- Inputs the recurrent kernel doesn't support (key head dims other than 64, 128 and 256, or a value head dim
+  that isn't a multiple of 8) fall back to
   the chunked algorithm. That path is transformers' `torch_chunk_gated_delta_rule` with its two
   `torch.linalg.solve_triangular` calls replaced by one Metal forward-substitution kernel (~2 ms against ~14 ms
   for one 512-token layer). Anything not on MPS runs a torch reference.
 
 The Metal source is compiled at first use with `torch.mps.compile_shader`, so the kernel is a Python-only
-(`torch-noarch`) build and loads on macOS releases before 26, which compiled Metal kernels in `kernels` require.
+(`torch-noarch`) build: it loads on macOS releases before 26, which compiled Metal kernels in `kernels` require,
+and isn't tied to the torch versions a compiled build targets (it needs `torch.mps.compile_shader`).
+
+Tested with torch 2.11, kernels 0.19.3, transformers 5.27.1 and transformers main (5.28.0.dev0), on macOS 15.5
+and 27.3.1.
 
 Supported:
 - fp32, fp16 and bf16 inputs, with the state kept in fp32
@@ -89,23 +95,28 @@ compilation, the kernel needs no warmup at any prompt length.
 
 ## Limits
 
-- Measured only on an M1 with macOS 15.5, torch 2.11 and transformers 5.27.1.
-- Decode can't get much faster from this kernel alone. With the gated delta rule taking no time at all, decode tops
-  out at about 30.6 tok/s ([`results/phase1_upper_bound_0.8B.txt`](results/phase1_upper_bound_0.8B.txt)). Most of the
-  rest is per-op launch overhead in the other layers.
+- Measured only on an M1 (8 GB).
+- In fp16, decode can't get much faster from this kernel alone. With the gated delta rule taking no time at all,
+  decode tops out at about 30.6 tok/s ([`results/phase1_upper_bound_0.8B.txt`](results/phase1_upper_bound_0.8B.txt)).
+  Most of the rest is reading the weights: the matmuls alone take ~32 of the ~35 ms per token. Quantized weights
+  shrink that part, which leaves this kernel a larger share of each token.
 - The causal conv and gated RMSNorm in these layers still run in torch. Removing them entirely is worth 1-4%.
+- `cu_seqlens` offsets aren't checked against the sequence length (that would need a GPU sync). Offsets past the
+  end read out of bounds, as with fla. Mismatched shapes, including the initial state's, raise a `ValueError`.
 
 ## Tests and benchmarks
 
 ```sh
-make test       # every test against transformers' torch implementation, on MPS
+make test       # the kernels against transformers' torch implementation, on MPS
 make test-ci    # the kernels_ci subset
 LOCAL_KERNELS=srishtiii28/metal-gated-delta-net=$PWD .venv/bin/python benchmarks/bench_e2e.py
 ```
 
 The tests load the kernel through `kernels.get_kernel`, as a user would. They cover decode steps, prefill at
-lengths 1-512, dtypes, grouped heads, state drift over 256 tokens, strided and transposed views (the layouts
-transformers passes), packed sequences, prefill followed by decode, edge values and `torch.compile`.
+lengths 0-512, dtypes, head dims 64-256, grouped heads, value and key head dims that differ, state drift over 256
+tokens, strided and transposed views (the layouts transformers passes), non-contiguous states, wrong-shaped
+states, packed sequences, prefill followed by decode, edge values and `torch.compile`. The tests for the layouts transformers
+passes, and for non-contiguous states, fail if the code falls back to torch instead of running the Metal kernel.
 
 `profiling/` has the scripts behind the numbers above: an op profile of decode, and an ablation that replaces each
 torch fallback with a no-op to find how much there is to gain.
@@ -115,8 +126,8 @@ torch fallback with a no-op to find how much there is to gain.
 - [`kernels-community/fla`](https://huggingface.co/kernels/kernels-community/fla): Triton kernels for the same functions on
   CUDA, ROCm and XPU. This repo copies its function names and signatures.
 - [`kernels-community/ggml-gated-delta-net`](https://huggingface.co/kernels/kernels-community/ggml-gated-delta-net):
-  llama.cpp's Metal kernel. transformers uses it for GGUF models. It replaces the whole layer, needs macOS 26 and
-  isn't torch.compile compatible.
+  llama.cpp's Metal kernel. transformers uses it for GGUF models. It replaces the whole layer, needs macOS 26,
+  ships builds for torch 2.13 and 2.14 only, and isn't torch.compile compatible.
 - [`tarekziade/gated-delta-net-decode-metal`](https://huggingface.co/kernels/tarekziade/gated-delta-net-decode-metal)
   and [`tarekziade/gdn-scan-metal`](https://huggingface.co/kernels/tarekziade/gdn-scan-metal): also compiled with
   `torch.mps.compile_shader`, with fused conv and norm. They take the transformers layer module and are written for
