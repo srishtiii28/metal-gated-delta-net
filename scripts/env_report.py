@@ -1,7 +1,9 @@
 """Print the environment every benchmark table must carry."""
 
+import json
 import platform
 import subprocess
+from importlib import metadata
 
 
 def _git_sha() -> str:
@@ -18,6 +20,17 @@ def _chip() -> str:
         return platform.processor()
 
 
+def _version(pkg: str) -> str:
+    """The installed version, plus the git commit for a source install (e.g. transformers from main)."""
+    try:
+        dist = metadata.distribution(pkg)
+    except metadata.PackageNotFoundError:
+        return "not installed"
+    url = dist.read_text("direct_url.json")
+    commit = json.loads(url).get("vcs_info", {}).get("commit_id") if url else None
+    return f"{dist.version} ({commit[:10]})" if commit else dist.version
+
+
 def env_report() -> dict:
     import torch
 
@@ -30,10 +43,7 @@ def env_report() -> dict:
         "commit": _git_sha(),
     }
     for pkg in ("transformers", "kernels"):
-        try:
-            info[pkg] = __import__(pkg).__version__
-        except ImportError:
-            info[pkg] = "not installed"
+        info[pkg] = _version(pkg)
     if torch.cuda.is_available():
         info["gpu"] = torch.cuda.get_device_name()
     return info
