@@ -59,6 +59,15 @@ def test_lengths(gdn, chunk_reference, T, B, with_state):
     torch.testing.assert_close(s, s_ref, **STATE_TOL)
 
 
+@pytest.mark.kernels_ci
+@pytest.mark.parametrize("T", [65, 300])
+def test_chunked_path(gdn, chunk_reference, T):
+    """Head dim 96 has no recurrent kernel, so this runs the chunked path and its Metal solve."""
+    (o, s), (o_ref, s_ref) = run_both(gdn, chunk_reference, *make_inputs(2, T, 4, 8, 96, torch.float32))
+    torch.testing.assert_close(o, o_ref, **TOL[torch.float32])
+    torch.testing.assert_close(s, s_ref, **STATE_TOL)
+
+
 def test_strided_views_like_transformers(gdn, chunk_reference):
     B, T, H, D = 1, 96, 16, 128
     mixed = torch.randn(B, T, 3 * H * D, device="mps", dtype=torch.float16)

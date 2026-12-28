@@ -5,11 +5,15 @@
 The maths and operation order are transformers' torch implementation. The one change: its two
 `torch.linalg.solve_triangular` calls, ~80% of the layer's time on MPS, become a single call to the Metal
 forward-substitution kernel in `solve.py`, with both right-hand sides solved together.
+
+When the recurrent Metal kernel supports the inputs, prefill uses it instead: one launch that walks the sequence
+is 2.2-2.5x faster on an M1 than this path's ~30 torch ops, from 128 to 8192 tokens.
 """
 
 import torch
 import torch.nn.functional as F
 
+from .recurrent import fused_recurrent_gated_delta_rule, supported
 from .solve import unit_lower_solve
 
 CHUNK = 64
@@ -76,6 +80,9 @@ def chunk_gated_delta_rule(
     with N = B, or the number of sequences when they are packed (B == 1) and delimited by `cu_seqlens`.
     Returns the output [B, T, Hv, Dv] in q's dtype and, if requested, the final fp32 state.
     """
+    if supported(q, k, v, initial_state):
+        return fused_recurrent_gated_delta_rule(q, k, v, g, beta, scale, initial_state, output_final_state,
+                                                use_qk_l2norm_in_kernel, cu_seqlens)
     if scale is None:
         scale = k.shape[-1] ** -0.5
     if cu_seqlens is None:
