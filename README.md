@@ -48,11 +48,12 @@ out, state = gdn.chunk_gated_delta_rule(q, k, v, g, beta, initial_state=None, ou
 
 ## What runs where
 
-- **`fused_recurrent_gated_delta_rule`** (decode) is one Metal kernel per call. A threadgroup owns 32 value
-  columns of one head's state and keeps that slice in registers. Each token is then one read of the state, one
-  closed-form update and one write: with `a = kᵀS`, `c = qᵀS`, `γ = exp(g)`,
-  `δ = β(v − γa)`, `o = γc + (q·k)δ`, `S' = γS + kδᵀ`. With T > 1 tokens it loops over them inside the kernel,
-  with the state still in registers.
+- **`fused_recurrent_gated_delta_rule`** (decode) is one Metal kernel per call. Each SIMD group owns an
+  [Dk, 8] slice of one head's state, and each lane keeps 16 rows x 2 columns of it in registers. Each token is then
+  one read of the state, a closed-form update and one write: with `a = kᵀS`, `c = qᵀS`, `γ = exp(g)`,
+  `δ = β(v − γa)`, `o = γc + (q·k)δ`, `S' = γS + kδᵀ`. The sums over rows cross only 8 lanes (three shuffles),
+  with no threadgroup memory or barriers. With T > 1 tokens it loops over them inside the kernel, with the state
+  still in registers.
 - **`chunk_gated_delta_rule`** (prefill) runs the same kernel over the whole prompt. On an M1 that is
   2.2-2.5x faster than the chunked algorithm at every length tried (128 to 8192 tokens, batch 1 and 4): the
   chunked form trades extra arithmetic for parallelism. On a GPU this small, its ~30 separate torch ops cost more
@@ -70,6 +71,21 @@ Supported:
 - grouped heads (Hv a multiple of Hk, as in Qwen3.5-4B and larger)
 - packed sequences through `cu_seqlens` (batch 1)
 - `torch.compile(fullgraph=True)`: each kernel is a `torch.library.custom_op` with a fake implementation
+
+## With torch.compile
+
+Each kernel is a custom op, so the whole model compiles with no graph breaks. Compiling also speeds up plain
+torch a lot: inductor turns the triangular solves into matmuls and fuses the rest. Prefill of a 512-token prompt,
+measured back to back on the M1 with other apps open, so rough:
+
+| | eager | `torch.compile` |
+|---|---|---|
+| torch | 1306 ms | 474 ms |
+| this kernel | 571 ms | 395 ms (1.20x over compiled torch) |
+
+Compiling has a cost, though. The first call took 10 s, and each new prompt length recompiled: 64 s for the
+second length and 701 s for the third. In eager mode, which is what `generate()` uses unless you ask for
+compilation, the kernel needs no warmup at any prompt length.
 
 ## Limits
 
