@@ -23,6 +23,23 @@ KNOWN = {
     "pat883/gdn-hip",  # ROCm RDNA4
     "rick00767/qwen35-gdn-triton",  # Triton (CUDA), from the LinkedIn thread
     "srishtiii28/metal-gated-delta-net",  # ours
+    # Reviewed 2026-12-28, from the kernel-repo search:
+    "kernels-community/ggml-gated-delta-net",  # the ggml Metal kernel; builds for torch 2.13 and 2.14 only
+    "kernels-staging/ggml-gated-delta-net",  # staging copy of the above
+    "tarekziade/gated-delta-net-decode-metal",  # Metal, compile_shader; takes the layer module, not a custom op
+    "tarekziade/gdn-scan-metal",  # Metal, compile_shader; prefill scan, not a custom op
+    "Atlas-Inference/gdn",  # CUDA aarch64 and ROCm; mapped in transformers for those
+    "phanerozoic/gated-deltanet",  # CUDA
+    "humanfia-lab/gdn-prefill",  # CUDA
+    "humanfia-lab/leapquant-gdn-flush",  # CUDA
+    "humanfia-lab/dev-gated-delta-rule-decode-h48-dk128-dv128",  # CUDA
+    "humanfia-lab/dev-gated-delta-rule-prefill-h48-dk128-dv128",  # CUDA
+    "humanfia-lab/dev-gdn-decode-qk4-v8-d128-k-last",  # CUDA
+    "humanfia-lab/dev-gdn-prefill-qk4-v8-d128-k-last",  # CUDA
+    "jburtoft/qwen35-gdn-deltanet-neuron-kernels",  # AWS Neuron
+    "Xylolabs/gated-delta-Tenstorrent-Tensix",  # Tenstorrent
+    "Xylolabs/gdn-gates-sfpu-Tenstorrent-Tensix",  # Tenstorrent
+    "webgpu-kernels/com.microsoft.GatedDeltaNet",  # WebGPU
 }
 GDN_FUNCS = ("fused_recurrent_gated_delta_rule", "chunk_gated_delta_rule", "RMSNormGated", "Qwen3_5GatedDeltaNet")
 HUB_KERNELS_URL = (
