@@ -1,1 +1,112 @@
 # metal-gated-delta-net
+
+Metal kernels for the gated delta rule, the linear attention used by Qwen3.5's Gated DeltaNet layers, for
+PyTorch on Apple silicon (MPS). They plug into transformers through `kernels`, under the same function names and
+signatures as `kernels-community/fla`, which serves these functions on CUDA, ROCm and XPU.
+
+Without a kernel, transformers runs these layers in plain torch on MPS. With it, on an M1 (8 GB):
+
+| Qwen3.5-0.8B, fp16, 512-token prompt, 128 new tokens | torch | this kernel |
+|---|---|---|
+| Time to first token | 1302 ms | 606 ms (2.15x) |
+| Decode | 22.0 tok/s | 28.2 tok/s (1.28x) |
+| Greedy tokens matching torch | | 128 / 128 |
+| Teacher-forced KL vs torch, mean / max | | 1.3e-05 / 6.1e-05 |
+
+Median of 5 runs, torch and kernel interleaved, no swapping during the timed runs. Full output with versions:
+[`results/e2e_0.8B.txt`](results/e2e_0.8B.txt).
+
+## Usage
+
+With transformers:
+
+```python
+import torch
+from transformers import AutoModelForCausalLM, KernelConfig
+
+repo = "srishtiii28/metal-gated-delta-net"
+opts = {"version": 1, "trust_remote_code": True}
+
+model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen3.5-0.8B", dtype=torch.float16, device_map="mps")
+model.set_use_kernels(True, kernel_config=KernelConfig({
+    "fused_recurrent_gated_delta_rule": (f"{repo}:recurrent_gated_delta_rule", opts),
+    "chunk_gated_delta_rule": (f"{repo}:chunk_gated_delta_rule", opts),
+}))
+```
+
+Or call the functions directly:
+
+```python
+from kernels import get_kernel
+
+gdn = get_kernel("srishtiii28/metal-gated-delta-net", version=1, trust_remote_code=True)
+out, state = gdn.chunk_gated_delta_rule(q, k, v, g, beta, initial_state=None, output_final_state=True,
+                                        use_qk_l2norm_in_kernel=True)
+```
+
+`trust_remote_code=True` is needed because this is a personal namespace, not a trusted publisher.
+
+## What runs where
+
+- **`fused_recurrent_gated_delta_rule`** (decode) is one Metal kernel per call. A threadgroup owns 32 value
+  columns of one head's state and keeps that slice in registers. Each token is then one read of the state, one
+  closed-form update and one write: with `a = kᵀS`, `c = qᵀS`, `γ = exp(g)`,
+  `δ = β(v − γa)`, `o = γc + (q·k)δ`, `S' = γS + kδᵀ`. With T > 1 tokens it loops over them inside the kernel,
+  with the state still in registers.
+- **`chunk_gated_delta_rule`** (prefill) runs the same kernel over the whole prompt. On an M1 that is
+  2.2-2.5x faster than the chunked algorithm at every length tried (128 to 8192 tokens, batch 1 and 4): the
+  chunked form trades extra arithmetic for parallelism. On a GPU this small, its ~30 separate torch ops cost more
+  than that parallelism saves. This may not hold on Max or Ultra chips; I have only measured an M1.
+- Inputs the recurrent kernel doesn't support (head dims other than 64, 128 and 256, for example) fall back to
+  the chunked algorithm. That path is transformers' `torch_chunk_gated_delta_rule` with its two
+  `torch.linalg.solve_triangular` calls replaced by one Metal forward-substitution kernel (~2 ms against ~14 ms
+  for one 512-token layer). Anything not on MPS runs a torch reference.
+
+The Metal source is compiled at first use with `torch.mps.compile_shader`, so the kernel is a Python-only
+(`torch-noarch`) build and loads on macOS releases before 26, which compiled Metal kernels in `kernels` require.
+
+Supported:
+- fp32, fp16 and bf16 inputs, with the state kept in fp32
+- grouped heads (Hv a multiple of Hk, as in Qwen3.5-4B and larger)
+- packed sequences through `cu_seqlens` (batch 1)
+- `torch.compile(fullgraph=True)`: each kernel is a `torch.library.custom_op` with a fake implementation
+
+## Limits
+
+- Measured only on an M1 with macOS 15.5, torch 2.11 and transformers 5.27.1.
+- Decode can't get much faster from this kernel alone. With the gated delta rule taking no time at all, decode tops
+  out at about 30.6 tok/s ([`results/phase1_upper_bound_0.8B.txt`](results/phase1_upper_bound_0.8B.txt)). Most of the
+  rest is per-op launch overhead in the other layers.
+- The causal conv and gated RMSNorm in these layers still run in torch. Removing them entirely is worth 1-4%.
+
+## Tests and benchmarks
+
+```sh
+make test       # every test against transformers' torch implementation, on MPS
+make test-ci    # the kernels_ci subset
+LOCAL_KERNELS=srishtiii28/metal-gated-delta-net=$PWD .venv/bin/python benchmarks/bench_e2e.py
+```
+
+The tests load the kernel through `kernels.get_kernel`, as a user would. They cover decode steps, prefill at
+lengths 1-512, dtypes, grouped heads, state drift over 256 tokens, strided and transposed views (the layouts
+transformers passes), packed sequences, prefill followed by decode, edge values and `torch.compile`.
+
+`profiling/` has the scripts behind the numbers above: an op profile of decode, and an ablation that replaces each
+torch fallback with a no-op to find how much there is to gain.
+
+## Related work
+
+- [`kernels-community/fla`](https://huggingface.co/kernels/kernels-community/fla): Triton kernels for the same functions on
+  CUDA, ROCm and XPU. This repo copies its function names and signatures.
+- [`kernels-community/ggml-gated-delta-net`](https://huggingface.co/kernels/kernels-community/ggml-gated-delta-net):
+  llama.cpp's Metal kernel. transformers uses it for GGUF models. It replaces the whole layer, needs macOS 26 and
+  isn't torch.compile compatible.
+- [`tarekziade/gated-delta-net-decode-metal`](https://huggingface.co/kernels/tarekziade/gated-delta-net-decode-metal)
+  and [`tarekziade/gdn-scan-metal`](https://huggingface.co/kernels/tarekziade/gdn-scan-metal): also compiled with
+  `torch.mps.compile_shader`, with fused conv and norm. They take the transformers layer module and are written for
+  the moe-expert-streaming project, rather than for transformers' function mapping.
+
+## License
+
+Apache-2.0. `chunk.py` is adapted from transformers' `torch_chunk_gated_delta_rule` (Apache-2.0, the Qwen Team
+and the HuggingFace team).
