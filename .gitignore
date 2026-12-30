@@ -11,3 +11,5 @@ profiling/traces/
 /pyproject.toml
 /metadata-*.json
 torch-ext/*/_ops.py
+/result
+/build-setuppy/
