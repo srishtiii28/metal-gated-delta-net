@@ -109,7 +109,7 @@ compilation, the kernel needs no warmup at any prompt length.
 ```sh
 make test       # the kernels against transformers' torch implementation, on MPS
 make test-ci    # the kernels_ci subset
-LOCAL_KERNELS=srishtiii28/metal-gated-delta-net=$PWD .venv/bin/python benchmarks/bench_e2e.py
+LOCAL_KERNELS=srishtiii28/metal-gated-delta-net=$PWD .venv/bin/python e2e/bench_e2e.py
 ```
 
 The tests load the kernel through `kernels.get_kernel`, as a user would. They cover decode steps, prefill at

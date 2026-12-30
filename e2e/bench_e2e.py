@@ -8,7 +8,7 @@ Reports, against the unmodified model:
   * L2: mean / max KL(baseline || kernel) of the next-token distribution, teacher-forced over the decode steps
   * L3: free-running greedy decoding, the fraction of matching tokens and the first divergence
 
-Usage: make build && LOCAL_KERNELS=srishtiii28/metal-gated-delta-net=$PWD python benchmarks/bench_e2e.py
+Usage: make build && LOCAL_KERNELS=srishtiii28/metal-gated-delta-net=$PWD python e2e/bench_e2e.py
 """
 
 import argparse

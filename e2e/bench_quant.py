@@ -11,7 +11,7 @@ fp16, so comparisons across configs mix in a different attention kernel. Pass `-
 The attention used is printed per row either way.
 
 Needs macOS 26 or later (compiled Metal kernels in `kernels`).
-Usage: make build && LOCAL_KERNELS=srishtiii28/metal-gated-delta-net=$PWD python benchmarks/bench_quant.py
+Usage: make build && LOCAL_KERNELS=srishtiii28/metal-gated-delta-net=$PWD python e2e/bench_quant.py
 """
 
 import argparse
