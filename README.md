@@ -107,10 +107,26 @@ compilation, the kernel needs no warmup at any prompt length.
 ## Tests and benchmarks
 
 ```sh
-make test       # the kernels against transformers' torch implementation, on MPS
+make test       # Nix build (kernel-builder), then the kernels against transformers' torch implementation, on MPS
 make test-ci    # the kernels_ci subset
-LOCAL_KERNELS=srishtiii28/metal-gated-delta-net=$PWD .venv/bin/python e2e/bench_e2e.py
+make test-dev   # same tests on a quick setup.py build, for iterating (don't publish that build)
+LOCAL_KERNELS=srishtiii28/metal-gated-delta-net=$PWD .venv/bin/python e2e/bench_e2e.py    # Qwen3.5-0.8B end to end
+LOCAL_KERNELS=srishtiii28/metal-gated-delta-net=$PWD .venv/bin/python e2e/bench_quant.py  # with MetalConfig quantization
 ```
+
+`benchmarks/benchmark.py` is for `kernels benchmark srishtiii28/metal-gated-delta-net --version 1`. It times the
+kernels against the torch code transformers runs on MPS without a kernel (ported, and checked to give bit-identical
+outputs). Per call on the M1, macOS 27.3.1:
+
+| workload | kernel | transformers' torch | speedup |
+|---|---|---|---|
+| Qwen3.5-0.8B decode step (16 key / 16 value heads) | 0.29 ms | 1.81 ms | 6.3x |
+| Qwen3.5-0.8B prefill, 512 tokens | 3.06 ms | 46.0 ms | 15.0x |
+| Qwen3.5-4B decode step (16 key / 32 value heads) | 0.40 ms | 2.63 ms | 6.5x |
+| Qwen3.5-4B prefill, 512 tokens | 5.43 ms | 83.8 ms | 15.4x |
+
+Per layer, per call. End to end the gain is smaller, because the rest of the model is unchanged (see the table at
+the top).
 
 The tests load the kernel through `kernels.get_kernel`, as a user would. They cover decode steps, prefill at
 lengths 0-512, dtypes, head dims 64-256, grouped heads, value and key head dims that differ, state drift over 256

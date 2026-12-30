@@ -1,20 +1,30 @@
 PYTHON ?= .venv/bin/python
 REPO_ID := srishtiii28/metal-gated-delta-net
 SHA := $(shell git rev-parse --short HEAD)
+TEST = PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 LOCAL_KERNELS=$(REPO_ID)=$(CURDIR) $(PYTHON) -m pytest -q
 
-.PHONY: build test test-ci clean
+.PHONY: build dev-build test test-ci test-dev clean
 
-# Python-only build: kernel-builder writes _ops.py and metadata-metal.json, setup.py copies them into build/torch-metal
+# The build to publish: kernel-builder's Nix build (digest, symbols.json, provenance), copied into build/.
+# Builds from the committed tree; uncommitted changes mark it dirty.
 build:
+	kernel-builder build-and-copy -L
+
+# Quick build for iterating: kernel-builder writes _ops.py and metadata, setup.py copies the package into build/.
+# Kernel-builder's docs say not to publish this one.
+dev-build:
 	kernel-builder create-pyproject --force --unique-id $(SHA)
 	$(PYTHON) setup.py -q build_kernel
 
 test: build
-	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 LOCAL_KERNELS=$(REPO_ID)=$(CURDIR) $(PYTHON) -m pytest -q tests
+	$(TEST) tests
 
 test-ci: build
-	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 LOCAL_KERNELS=$(REPO_ID)=$(CURDIR) $(PYTHON) -m pytest -q -m kernels_ci tests
+	$(TEST) -m kernels_ci tests
+
+test-dev: dev-build
+	$(TEST) tests
 
 clean:
 	kernel-builder clean-pyproject --force
-	rm -rf build
+	rm -rf build result
