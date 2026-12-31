@@ -4,17 +4,52 @@ Metal kernels for the gated delta rule, the linear attention used by Qwen3.5's G
 PyTorch on Apple silicon (MPS). They plug into transformers through `kernels`, under the same function names and
 signatures as `kernels-community/fla`, which serves these functions on CUDA, ROCm and XPU.
 
-Without a kernel, transformers runs these layers in plain torch on MPS. With it, on an M1 (8 GB):
+Without a kernel, transformers runs these layers in plain torch on MPS. With it, on an M1 (8 GB), macOS 27.3.1,
+512-token prompt, greedy decoding:
 
-| Qwen3.5-0.8B, fp16, 512-token prompt, 128 new tokens | torch | this kernel |
-|---|---|---|
-| Time to first token | 1302 ms | 606 ms (2.15x) |
-| Decode | 22.0 tok/s | 28.2 tok/s (1.28x) |
-| Greedy tokens matching torch | | 128 / 128 |
-| Teacher-forced KL vs torch, mean / max | | 1.3e-05 / 6.1e-05 |
+| Qwen3.5 on an 8 GB M1 | memory | time to first token | decode | greedy output |
+|---|---|---|---|---|
+| 0.8B fp16, torch | 1.40 GB | 1606 ms | 22.3 tok/s | |
+| 0.8B fp16, this kernel | 1.40 GB | 613 ms (2.62x) | 28.6 tok/s (1.28x) | same 128 tokens as fp16 torch |
+| 0.8B 8-bit, torch | 0.97 GB | 1621 ms | 27.4 tok/s | |
+| 0.8B 8-bit, this kernel | 0.97 GB | 646 ms (2.51x) | 37.2 tok/s (1.36x) | same 128 tokens as fp16 torch |
+| 4B 4-bit, torch | 3.06 GB | 5395 ms | 10.4 tok/s | |
+| 4B 4-bit, this kernel | 3.06 GB | 2942 ms (1.83x) | 14.0 tok/s (1.36x) | same 64 tokens as 4-bit torch |
 
-Median of 5 runs, torch and kernel interleaved, no swapping during the timed runs. Full output with versions:
-[`results/e2e_0.8B.txt`](results/e2e_0.8B.txt).
+The 4B needs ~9 GB in fp16, more than this Mac has. Quantized with transformers' `MetalConfig` (HF's
+`mlx-quantization-metal-kernels`) it takes 3 GB, and this kernel speeds it up on top. 8-bit + this kernel decodes
+the 0.8B 1.67x faster than fp16 torch, with the same greedy output.
+
+How these were measured: transformers main (5.28.0.dev0, 34e382a53d), torch 2.11, attention
+`kernels-community/metal-flash-sdpa` in every row; torch and kernel interleaved (median of 3), 0 swapouts during
+the timed runs, plugged in, with system and display sleep blocked. Greedy output and KL are measured with the
+kernel on, against fp16 torch for the 0.8B (the 4B's fp16 weights don't fit, so it's compared with 4-bit torch).
+Teacher-forced KL: 1.3e-05 for 0.8B fp16 and 2.2e-05 for 4B 4-bit, which is the kernel alone. For 0.8B 8-bit it
+is 4.9e-04, which includes quantization, and its greedy text still matches fp16. 4-bit on the 0.8B is a lossy
+quantization (KL 0.13, greedy text differs from fp16); the 4B at 4-bit gave correct answers on the prompts checked
+by hand, but isn't compared with fp16 here. Full output:
+[`results/quant_0.8B.txt`](results/quant_0.8B.txt), [`results/quant_4B_4bit.txt`](results/quant_4B_4bit.txt).
+
+On the latest release, transformers 5.27.1, with its default `sdpa` attention: 0.8B fp16 TTFT 1614 -> 618 ms
+(2.61x), decode 11.8 -> 15.2 tok/s (1.29x), 128/128 tokens identical
+([`results/e2e_0.8B.txt`](results/e2e_0.8B.txt)). Decode is about half as fast as in the table above because, on
+macOS 27, torch's MPS attention is slower: fp16 decode, same session and transformers build, is 85.5 ms/token with
+`sdpa` and 45.4 ms with `kernels-community/metal-flash-sdpa`. transformers 5.27.1 with `sdpa` gave 45.4 ms on
+macOS 15.5. That is outside this kernel, and its speedups are about the same either way.
+
+To get the quantized setup: install transformers from main (5.27.1 loads v1 of the quantization kernel, which is
+slower than fp16 for decode), then
+
+```python
+import torch
+from transformers import AutoModelForCausalLM, MetalConfig
+
+model = AutoModelForCausalLM.from_pretrained("Qwen/Qwen3.5-4B", dtype=torch.float16, device_map="mps",
+                                             quantization_config=MetalConfig(bits=4, group_size=64))
+```
+
+and map this kernel as below. Quantized models need macOS 26 or later (the quantization kernel is a compiled
+Metal build); this kernel itself also loads on older macOS.
 
 ## Usage
 
@@ -70,7 +105,7 @@ The Metal source is compiled at first use with `torch.mps.compile_shader`, so th
 and isn't tied to the torch versions a compiled build targets (it needs `torch.mps.compile_shader`).
 
 Tested with torch 2.11, kernels 0.19.3, transformers 5.27.1 and transformers main (5.28.0.dev0), on macOS 15.5
-and 27.3.1.
+and 27.3.1, with Qwen3.5-0.8B and Qwen3.5-4B.
 
 Supported:
 - fp32, fp16 and bf16 inputs, with the state kept in fp32

@@ -1,0 +1,19 @@
+chip: Apple M1 | os: macOS 27.3.1 | python: 3.12.5 | torch: 2.11.0 | mps: True | commit: 6e5c251 | transformers: 5.28.0.dev0 (34e382a53d) | kernels: 0.19.3
+fp16 greedy: 'A refrigerator works by creating a **temperature gradient** between two distinct areas of a room. It does not use electricity to move heat; instead, it uses **cold air** to push heat from the'
+done: fp16
+8-bit greedy: 'A refrigerator works by creating a **temperature gradient** between two distinct areas of a room. It does not use electricity to move heat; instead, it uses **cold air** to push heat from the'
+done: 8-bit
+4-bit greedy: 'A refrigerator is a mechanical device that uses electricity to cool a specific volume of air, typically inside a sealed container. It operates on the principle of **phase change**, where it uses a refrigerant to'
+done: 4-bit
+4-bit + lm_head greedy: 'A refrigerator is a mechanical device that uses electricity to cool a specific volume of air, typically inside a sealed container. It operates on the principle of **phase change**, where it uses a refrigerant to'
+done: 4-bit + lm_head
+Qwen/Qwen3.5-0.8B, prompt 512, 128 new tokens, median of 3 interleaved runs, 10s cooldown. KL and greedy match are vs fp16 torch, with the kernel on.
+config           GDN     attention                              GiB  TTFT ms  ms/tok  tok/s  KL mean   KL max  greedy swapouts
+fp16             torch   kernels-community/metal-flash-sdpa    1.40     1606    44.8   22.3 1.27e-05 6.14e-05  100.0%        0
+fp16             kernel  kernels-community/metal-flash-sdpa    1.40      613    35.0   28.6 1.27e-05 6.14e-05  100.0%        0
+8-bit            torch   kernels-community/metal-flash-sdpa    0.97     1621    36.5   27.4 4.93e-04 3.64e-03  100.0%        0
+8-bit            kernel  kernels-community/metal-flash-sdpa    0.97      646    26.9   37.2 4.93e-04 3.64e-03  100.0%        0
+4-bit            torch   kernels-community/metal-flash-sdpa    0.74     1631    32.6   30.7 1.34e-01 8.41e-01    3.9%        0
+4-bit            kernel  kernels-community/metal-flash-sdpa    0.74      653    26.3   38.0 1.34e-01 8.41e-01    3.9%        0
+4-bit + lm_head  torch   kernels-community/metal-flash-sdpa    0.75     1633    32.4   30.8 1.34e-01 8.41e-01    3.9%        0
+4-bit + lm_head  kernel  kernels-community/metal-flash-sdpa    0.75      650    26.6   37.6 1.34e-01 8.41e-01    3.9%        0
