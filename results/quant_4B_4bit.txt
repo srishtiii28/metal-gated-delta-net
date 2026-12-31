@@ -1,0 +1,7 @@
+chip: Apple M1 | os: macOS 27.3.1 | python: 3.12.5 | torch: 2.11.0 | mps: True | commit: a2ea5e3 | transformers: 5.28.0.dev0 (34e382a53d) | kernels: 0.19.3
+4-bit greedy: 'A refrigerator works by moving heat from the inside of the fridge to the outside environment, which is a process that requires energy input (electricity). This is counterintuitive because heat naturally flows from hot'
+done: 4-bit
+Qwen/Qwen3.5-4B, prompt 512, 64 new tokens, median of 3 interleaved runs, 10s cooldown. KL and greedy match are vs 4-bit torch, with the kernel on.
+config           GDN     attention                              GiB  TTFT ms  ms/tok  tok/s  KL mean   KL max  greedy swapouts
+4-bit            torch   kernels-community/metal-flash-sdpa    3.06     5395    96.5   10.4 2.20e-05 1.25e-04  100.0%        0
+4-bit            kernel  kernels-community/metal-flash-sdpa    3.06     2942    71.2   14.0 2.20e-05 1.25e-04  100.0%        0
