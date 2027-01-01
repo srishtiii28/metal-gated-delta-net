@@ -5,8 +5,8 @@ The kernels are enabled the way a transformers user would: a `KernelConfig` mapp
 
 Reports, against the unmodified model:
   * speed: decode ms/token and TTFT, runs interleaved baseline / kernel so drift hits both equally
-  * L2: mean / max KL(baseline || kernel) of the next-token distribution, teacher-forced over the decode steps
-  * L3: free-running greedy decoding, the fraction of matching tokens and the first divergence
+  * mean / max KL(baseline || kernel) of the next-token distribution, teacher-forced over the decode steps
+  * free-running greedy decoding: the fraction of matching tokens and the first divergence
 
 Usage: make build && LOCAL_KERNELS=srishtiii28/metal-gated-delta-net=$PWD python e2e/bench_e2e.py
 """
@@ -33,10 +33,10 @@ def use_kernel(model, on: bool):
     from transformers import KernelConfig
 
     if on:
-        repo = {"version": 1, "trust_remote_code": True}
+        opts = {"version": 1, "trust_remote_code": True}
         config = KernelConfig({
-            "fused_recurrent_gated_delta_rule": (f"{REPO}:recurrent_gated_delta_rule", repo),
-            "chunk_gated_delta_rule": (f"{REPO}:chunk_gated_delta_rule", repo),
+            "fused_recurrent_gated_delta_rule": (f"{REPO}:recurrent_gated_delta_rule", opts),
+            "chunk_gated_delta_rule": (f"{REPO}:chunk_gated_delta_rule", opts),
         })
         model.set_use_kernels(True, kernel_config=config)
     else:
@@ -95,7 +95,7 @@ def main():
                                    return_dict=True)["input_ids"].to("mps")
 
     model = load(args.model)
-    vocab = model.config.vocab_size
+    vocab = model.config.get_text_config().vocab_size
     ids = prompt_ids(vocab, args.prompt_len)
     run(model, prompt_ids(vocab, 32), 4)  # warmup
 
@@ -136,8 +136,8 @@ def main():
     print(f"decode speedup: {base[1] / kern[1]:.2f}x, TTFT speedup: {base[0] / kern[0]:.2f}x")
     print(f"swapouts during timed runs: {swap1 - swap0}{'  (INVALID: the machine swapped)' if swap1 > swap0 else ''}")
     print(f"MPS driver memory at end: {torch.mps.driver_allocated_memory() / 2**30:.2f} GiB")
-    print(f"\nL2 teacher-forced KL over {kl_steps} steps: mean {kl_mean:.2e}, max {kl_max:.2e}")
-    print(f"L3 greedy tokens matching: {same.float().mean().item() * 100:.1f}%, "
+    print(f"\nteacher-forced KL over {kl_steps} steps: mean {kl_mean:.2e}, max {kl_max:.2e}")
+    print(f"greedy tokens matching: {same.float().mean().item() * 100:.1f}%, "
           f"first divergence: {'none' if first is None else f'step {first}'}")
 
 

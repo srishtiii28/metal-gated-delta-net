@@ -30,23 +30,17 @@ from bench_e2e import greedy, summary, swapouts, teacher_forced_logprobs, use_ke
 from env_report import env_report  # noqa: E402
 from profile_decode import prompt_ids, run  # noqa: E402
 
-# name -> (bits, quantize lm_head too)
-CONFIGS = {
-    "fp16": (None, False),
-    "8-bit": (8, False),
-    "4-bit": (4, False),
-    "4-bit + lm_head": (4, True),
-}
+# name -> bits. transformers keeps lm_head in fp16; quantizing it too (modules_to_not_convert=[]) does nothing in
+# Qwen3.5, whose lm_head shares its weight with the embedding.
+CONFIGS = {"fp16": None, "8-bit": 8, "4-bit": 4}
 
 
-def load(model_id, bits, lm_head, attn=None):
+def load(model_id, bits, attn=None):
     from transformers import AutoModelForCausalLM, MetalConfig
 
     kwargs = {"attn_implementation": attn} if attn else {}
     if bits is not None:
-        # An explicit list replaces transformers' default skips, which keep lm_head in fp16.
-        kwargs["quantization_config"] = MetalConfig(bits=bits, group_size=64,
-                                                    modules_to_not_convert=[] if lm_head else None)
+        kwargs["quantization_config"] = MetalConfig(bits=bits, group_size=64)
     return AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.float16, device_map="mps", **kwargs).eval()
 
 
@@ -73,12 +67,12 @@ def main():
     ref_tokens = ref_logps = None
     rows = []
     for name in [args.reference] + [c for c in args.configs if c != args.reference]:
-        bits, lm_head = CONFIGS[name]
-        model = load(args.model, bits, lm_head, args.attn)
+        model = load(args.model, CONFIGS[name], args.attn)
         footprint = model.get_memory_footprint() / 2**30
-        attn = model.config.get_text_config()._attn_implementation
-        ids = prompt_ids(model.config.get_text_config().vocab_size, args.prompt_len)
-        run(model, prompt_ids(model.config.get_text_config().vocab_size, 32), 4)  # warmup
+        text_config = model.config.get_text_config()
+        attn, vocab = text_config._attn_implementation, text_config.vocab_size
+        ids = prompt_ids(vocab, args.prompt_len)
+        run(model, prompt_ids(vocab, 32), 4)  # warmup
 
         if ref_tokens is None:
             ref_tokens = greedy(model, chat, args.new_tokens)
@@ -103,9 +97,10 @@ def main():
                 run(model, ids, 2)
                 times[which].append(run(model, ids, args.new_tokens))
         swapped = swapouts() - swap0
+        quality = (kl.mean().item(), kl.max().item(), match)  # measured with the kernel on
         for which in times:
             ttft, step, _, _ = summary(times[which])
-            rows.append((name, which, attn, footprint, ttft, step, kl.mean().item(), kl.max().item(), match, swapped))
+            rows.append((name, which, attn, footprint, ttft, step, quality if which == "kernel" else None, swapped))
         print(f"done: {name}", flush=True)
 
         del model
@@ -113,12 +108,13 @@ def main():
         torch.mps.empty_cache()
 
     print(f"\n{args.model}, prompt {args.prompt_len}, {args.new_tokens} new tokens, median of {args.runs} "
-          f"interleaved runs, {args.cooldown:.0f}s cooldown. KL and greedy match are vs {args.reference} torch, with the kernel on.")
+          f"interleaved runs, {args.cooldown:.0f}s cooldown. KL and greedy match: kernel on, vs {args.reference} torch.")
     print(f"{'config':16s} {'GDN':7s} {'attention':36s} {'GiB':>5s} {'TTFT ms':>8s} {'ms/tok':>7s} {'tok/s':>6s} "
           f"{'KL mean':>8s} {'KL max':>8s} {'greedy':>7s} {'swapouts':>8s}")
-    for name, which, attn, gib, ttft, step, klm, klx, match, swapped in rows:
+    for name, which, attn, gib, ttft, step, quality, swapped in rows:
+        q = f"{quality[0]:8.2e} {quality[1]:8.2e} {quality[2] * 100:6.1f}%" if quality else f"{'':8s} {'':8s} {'':7s}"
         print(f"{name:16s} {which:7s} {attn:36s} {gib:5.2f} {ttft * 1e3:8.0f} {step * 1e3:7.1f} {1 / step:6.1f} "
-              f"{klm:8.2e} {klx:8.2e} {match * 100:6.1f}% {swapped:8d}")
+              f"{q} {swapped:8d}")
 
 
 if __name__ == "__main__":

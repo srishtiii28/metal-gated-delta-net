@@ -64,7 +64,7 @@ def main():
 
     print(" | ".join(f"{k}: {v}" for k, v in env_report().items()))
     model = load(args.model)
-    vocab = model.config.vocab_size
+    vocab = model.config.get_text_config().vocab_size
     run(model, prompt_ids(vocab, 32), 4)  # warmup: MPS builds its graph caches on first use
 
     ttfts, steps = zip(*(run(model, prompt_ids(vocab, args.prompt_len), args.new_tokens) for _ in range(args.runs)))

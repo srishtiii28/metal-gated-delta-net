@@ -1,4 +1,4 @@
-"""Upper bound on what kernels for the GDN fallbacks can save (Amdahl check, Gate P1).
+"""Upper bound on what kernels for the Gated DeltaNet fallbacks can save.
 
 Replaces each torch fallback with a near-free stub that returns tensors of the right shape (outputs are
 WRONG; only timing matters), then measures un-instrumented decode and prefill. The time that disappears is
@@ -46,7 +46,7 @@ def main():
     import transformers.models.qwen3_5.modeling_qwen3_5 as M
 
     model = load(args.model, torch.float16)
-    vocab = model.config.vocab_size
+    vocab = model.config.get_text_config().vocab_size
     ids = prompt_ids(vocab, args.prompt_len)
     norms = [m.norm for m in model.modules() if type(m).__name__ == "Qwen3_5GatedDeltaNet"]
     orig = {n: getattr(M, n) for n in ("torch_recurrent_gated_delta_rule", "torch_chunk_gated_delta_rule",

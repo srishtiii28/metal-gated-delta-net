@@ -1,4 +1,6 @@
-"""The chunked kernel against transformers' `torch_chunk_gated_delta_rule`, the function it replaces."""
+"""Prefill (`chunk_gated_delta_rule`) against transformers' `torch_chunk_gated_delta_rule`, the function it replaces.
+
+Supported inputs run the recurrent Metal kernel over the prompt; the rest run the chunked fallback."""
 
 import importlib
 
@@ -43,7 +45,7 @@ def test_solve_matches_torch(gdn):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("HK,HV", [(16, 16), (16, 32)])
 def test_prefill(gdn, chunk_reference, dtype, HK, HV):
-    """A 200-token prompt with no prior state: the shape of Qwen3.5 prefill, padded to a multiple of 64."""
+    """A 200-token prompt with no prior state: the shape of Qwen3.5 prefill."""
     (o, s), (o_ref, s_ref) = run_both(gdn, chunk_reference, *make_inputs(1, 200, HK, HV, 128, dtype, with_state=False))
     assert o.dtype == dtype and s.dtype == torch.float32
     torch.testing.assert_close(o, o_ref, **TOL[dtype])
