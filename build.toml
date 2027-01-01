@@ -4,6 +4,7 @@ version = 1
 edition = 6
 license = "Apache-2.0"
 backends = ["metal"]
+source = "https://github.com/srishtiii28/metal-gated-delta-net"
 
 [general.hub]
 repo-id = "srishtiii28/metal-gated-delta-net"

@@ -19,15 +19,22 @@ On an 8 GB MacBook Air (M1), macOS 27.3.1, with a 512-token prompt:
 
 Each row is plain PyTorch → this kernel, with everything else the same.
 
-- **The output doesn't change.** With the kernel, greedy decoding produces exactly the same tokens.
+- **The output is the same, up to rounding.** On the benchmark prompt, greedy decoding gives exactly the same
+  tokens with and without the kernel. On five other prompts, three gave identical text. In the other two, one word
+  changed at a point where the model's top two choices were tied to within fp16 rounding, which any
+  reimplementation of these layers can flip.
 - **It stacks with quantization.** The 0.8B at 8-bit with this kernel generates 1.67x faster than the
-  unquantized model without it, and gives the same text.
+  unquantized model without it, and gave the same text on the benchmark prompt.
 - **It makes a model that doesn't fit usable.** Qwen3.5-4B needs about 9 GB at full precision, more than this Mac
   has. Quantized to 4-bit with transformers it fits in 3 GB, and this kernel makes it faster on top.
 
 How these were measured is under [Benchmarks](#benchmarks).
 
 ## Quick start
+
+```sh
+pip install -U kernels accelerate transformers   # accelerate is needed for device_map="mps"
+```
 
 ```python
 import torch
@@ -115,7 +122,8 @@ and 27.3.1.
   the model's weights (about 32 of 35 ms). Quantization shrinks that part, which is why the kernel's speedup is
   bigger on quantized models.
 - **Two small parts of these layers still run in PyTorch:** a convolution and a normalisation. Removing them
-  entirely would save 1-4%.
+  entirely would save 1-4% ([measured](results/upper_bound_0.8B_macos15.txt) by replacing each with a no-op, on
+  macOS 15.5).
 - **`cu_seqlens` offsets aren't checked.** Offsets past the end of the input read out of bounds, as with `fla`.
   Checking them would need a GPU sync. Other shape mismatches raise a `ValueError`.
 - **Quantization quality depends on model size.** 8-bit matched fp16 on the 0.8B. 4-bit didn't: it changed the
@@ -146,7 +154,8 @@ kernel needs no warm-up.
 - no swapping during the timed runs; plugged in; sleep and display sleep blocked
 - output compared over 128 generated tokens (64 for the 4B), against fp16 PyTorch for the 0.8B and against 4-bit
   PyTorch for the 4B. Where the kernel is the only difference (0.8B fp16, 4B 4-bit), the predicted probabilities
-  differ by a KL divergence of about 1e-5, far too little to change the output. For 0.8B 8-bit against fp16 it is
+  differ by a KL divergence of about 1e-5: too little to change the output, except where two tokens are tied (see
+  above). For 0.8B 8-bit against fp16 it is
   4.9e-4, which includes the effect of quantization, and the text is still the same.
 
 **On the latest release.** With transformers 5.27.1 and its default attention, the 0.8B in fp16 goes from
