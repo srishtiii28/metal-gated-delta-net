@@ -9,7 +9,8 @@ It uses the same function names and arguments as `fla`, so transformers can use 
 
 ## Results
 
-On an 8 GB MacBook Air (M1), macOS 27.3.1, with a 512-token prompt:
+On an 8 GB MacBook Air (M1) with macOS 26 or later (these numbers are from macOS 27.3.1), with a 512-token
+prompt:
 
 | Model | Memory | Time to first token | Generation speed |
 |---|---|---|---|
@@ -18,6 +19,10 @@ On an 8 GB MacBook Air (M1), macOS 27.3.1, with a 512-token prompt:
 | Qwen3.5-4B, 4-bit | 3.06 GB | 5395 → **2942 ms** (1.8x faster) | 10.4 → **14.0 tok/s** (1.36x) |
 
 Each row is plain PyTorch → this kernel, with everything else the same.
+
+The kernel also works on macOS 15, where Metal quantization isn't available because its kernel needs macOS 26. On
+macOS 15.5 with transformers 5.27.1, the 0.8B in fp16 went from 1299 to 557 ms to the first token (2.3x faster) and
+from 22.1 to 28.2 tok/s (1.27x), and the test suite at the time (96 tests) passed there.
 
 - **The output is the same, up to rounding.** On the benchmark prompt, greedy decoding gives exactly the same
   tokens with and without the kernel. On five other prompts, three gave identical text. In the other two, one word
